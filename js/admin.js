@@ -602,6 +602,9 @@ const AdminPanel = {
         </td>
         <td>
           <div style="display:flex; gap:4px; flex-wrap:wrap; align-items:center;">
+            <button class="btn-xs" style="background:#16a34a; color:#fff; border:none; padding:4px 8px; border-radius:4px; font-size:0.75rem; cursor:pointer; display:inline-flex; align-items:center; gap:3px;" onclick="AdminPanel.sendCustomerWhatsAppConfirmation('${order.id}')" title="Send WhatsApp Order Confirmation to Customer (+91 ${order.customer?.phone || ''})">
+              💬 WhatsApp
+            </button>
             <button class="btn-xs btn-hero-primary" onclick="AdminPanel.openOrderInvoiceModal('${order.id}')" title="Preview / Print Official PDF Bill for ${order.id}">
               🧾 Bill PDF
             </button>
@@ -647,9 +650,39 @@ const AdminPanel = {
     if (typeof RiderPanel !== 'undefined' && RiderPanel.renderOrders) {
       RiderPanel.renderOrders();
     }
+
+    // Auto-dispatch & prompt WhatsApp notification when order is confirmed
+    if (newStatus === 'confirmed') {
+      const order = Store.getOrder(orderId);
+      if (order) {
+        if (typeof WhatsAppNotifier !== 'undefined' && typeof WhatsAppNotifier.sendOrderConfirmedNotification === 'function') {
+          WhatsAppNotifier.sendOrderConfirmedNotification(order).catch(e => console.warn('[AdminPanel] WhatsApp confirmed alert error:', e));
+        }
+        this.sendCustomerWhatsAppConfirmation(orderId);
+      }
+    }
   },
 
-  handleDeleteOrder(orderId) {
+  sendCustomerWhatsAppConfirmation(orderId) {
+    const order = Store.getOrder(orderId);
+    if (!order) {
+      showToast('Order not found.', 'error');
+      return;
+    }
+    if (typeof WhatsAppNotifier !== 'undefined' && typeof WhatsAppNotifier.getCustomerConfirmationWhatsAppUrl === 'function') {
+      const waUrl = WhatsAppNotifier.getCustomerConfirmationWhatsAppUrl(order);
+      window.open(waUrl, '_blank');
+      showToast(`WhatsApp confirmation opened for ${order.customer?.name || 'Customer'}! 💬`, 'success');
+    } else {
+      const rawPhone = String(order.customer?.phone || '').replace(/\D/g, '');
+      const cleanPhone = rawPhone.length === 10 ? '91' + rawPhone : rawPhone;
+      const text = encodeURIComponent(`Hi ${order.customer?.name || 'Customer'}! Your GrossHub order #${order.id} for ₹${order.summary?.grandTotal || 0} is CONFIRMED and is being prepared for delivery.`);
+      window.open(`https://wa.me/${cleanPhone}?text=${text}`, '_blank');
+      showToast(`WhatsApp confirmation opened! 💬`, 'success');
+    }
+  },
+
+  async handleDeleteOrder(orderId) {
     const order = Store.getOrder(orderId);
     if (!order) { showToast('Order not found.', 'error'); return; }
     const confirmed = window.confirm(`⚠️ Delete Order ${orderId}?
@@ -659,7 +692,7 @@ Total: ₹${order.summary?.grandTotal || 0}
 
 This action cannot be undone.`);
     if (!confirmed) return;
-    Store.deleteOrder(orderId);
+    await Store.deleteOrder(orderId);
     showToast(`Order ${orderId} has been permanently deleted. 🗑️`, 'success');
     this.renderMetrics();
     this.renderOrders();
@@ -682,7 +715,7 @@ This action CANNOT be undone.
 Are you sure you want to proceed?`);
     if (!confirmed) return;
 
-    Store.clearAllOrders();
+    await Store.clearAllOrders();
     this.knownOrderIds = new Set();
     showToast(`All ${orders.length} orders permanently deleted. 🗑️`, "success");
     this.renderMetrics();

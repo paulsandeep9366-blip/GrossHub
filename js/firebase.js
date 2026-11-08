@@ -145,11 +145,16 @@ const FirebaseSync = {
     try {
       const snapshot = await db.collection(this.COLLECTIONS.ORDERS).get();
       if (snapshot.empty) return true;
-      const batch = db.batch();
-      snapshot.forEach(doc => {
-        batch.delete(doc.ref);
-      });
-      await batch.commit();
+      const docs = snapshot.docs;
+      const CHUNK_SIZE = 450;
+      for (let i = 0; i < docs.length; i += CHUNK_SIZE) {
+        const chunk = docs.slice(i, i + CHUNK_SIZE);
+        const batch = db.batch();
+        chunk.forEach(doc => {
+          batch.delete(doc.ref);
+        });
+        await batch.commit();
+      }
       console.log('[FirebaseSync] All orders deleted from Firestore.');
       return true;
     } catch (e) {
@@ -377,17 +382,12 @@ const FirebaseSync = {
   async hydrate() {
     if (!this.isReady()) return;
     try {
-      // Orders
+      // Orders: Firestore is single source of truth for cloud sync across devices
       const fsOrders = await this.fetchOrders();
-      if (fsOrders && fsOrders.length > 0 && typeof Store !== 'undefined') {
-        const localOrders = Store.getOrders();
-        const map = new Map();
-        fsOrders.forEach(o => map.set(o.id, o));
-        localOrders.forEach(o => { if (!map.has(o.id)) map.set(o.id, o); });
-        const merged = Array.from(map.values()).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-        localStorage.setItem(Store.KEYS.ORDERS, JSON.stringify(merged));
-        console.log('[FirebaseSync] Orders hydrated:', merged.length);
-        this._notifyOrdersChange(merged);
+      if (Array.isArray(fsOrders) && typeof Store !== 'undefined') {
+        localStorage.setItem(Store.KEYS.ORDERS, JSON.stringify(fsOrders));
+        console.log('[FirebaseSync] Orders hydrated:', fsOrders.length);
+        this._notifyOrdersChange(fsOrders);
       }
       // Products: overlay Firestore cloud data onto baseline catalog
       const fsProducts = await this.fetchProducts();

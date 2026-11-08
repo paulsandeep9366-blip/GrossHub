@@ -414,6 +414,8 @@ input:checked + .slider:before {
 
 .btn-call { background: var(--primary-600); color: var(--white); }
 .btn-maps { background: #0284c7; color: var(--white); }
+.btn-wa { background: #16a34a; color: var(--white); text-decoration: none; }
+.btn-wa:hover { background: #15803d; color: var(--white); }
 
 .roc-items-summary {
   font-size: 0.85rem;

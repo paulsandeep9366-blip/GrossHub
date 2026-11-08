@@ -153,6 +153,105 @@ _GrossHub Express • Battala, Agartala_`;
     return `https://wa.me/${target}?text=${encodeURIComponent(text)}`;
   },
 
+  formatCustomerConfirmationMessage(order) {
+    const cust = order.customer || {};
+    const items = order.items || [];
+    const summary = order.summary || {};
+    const now = new Date();
+    const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
+
+    const itemsText = items.map((item, idx) => {
+      const unit = item.unit ? ` (${item.unit})` : '';
+      return `${idx + 1}. *${item.name}* × ${item.qty}${unit} — ₹${(item.price || 0) * (item.qty || 1)}`;
+    }).join('\n');
+
+    const isLocal = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+    const baseUrl = isLocal ? 'http://localhost:8080' : 'https://grosshub.in';
+    const trackUrl = `${baseUrl}/customer.html?track=${encodeURIComponent(order.id)}`;
+
+    return `✅ *GROSSHUB ORDER CONFIRMED!* 🎉
+━━━━━━━━━━━━━━━━━━━
+Hi *${cust.name || 'Valued Customer'}*,
+Your order *#${order.id}* is *CONFIRMED* and being prepared for express delivery!
+
+⏰ *Confirmed At:* ${timeStr}
+📍 *Delivery To:* ${cust.address || 'Battala, Agartala'}
+🕒 *Delivery Slot:* ${order.deliverySlot || 'Instant (30-45 mins)'}
+
+📦 *ITEMS IN YOUR ORDER (${summary.itemCount || items.length}):*
+${itemsText}
+━━━━━━━━━━━━━━━━━━━
+💰 *PAYMENT SUMMARY:*
+• Total: *₹${summary.grandTotal || 0}*
+• Mode: ${order.paymentMethod || 'Cash on Delivery'}
+
+🛵 *LIVE TRACKING:*
+Track your delivery partner live on the map:
+${trackUrl}
+
+_GrossHub Express • Battala, Agartala • Support: +91 9862272399_`;
+  },
+
+  getCustomerConfirmationWhatsAppUrl(order) {
+    const cust = order.customer || {};
+    const rawPhone = String(cust.phone || '').replace(/\D/g, '');
+    const cleanPhone = rawPhone.length === 10 ? '91' + rawPhone : rawPhone;
+    const text = this.formatCustomerConfirmationMessage(order);
+    return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`;
+  },
+
+  async sendCustomerConfirmation(order) {
+    const directUrl = this.getCustomerConfirmationWhatsAppUrl(order);
+    try {
+      window.open(directUrl, '_blank');
+      return { success: true, directUrl };
+    } catch (e) {
+      console.warn('[WhatsAppNotifier] Popup blocked:', e);
+      return { success: false, directUrl };
+    }
+  },
+
+  formatOrderConfirmedAdminMessage(order) {
+    const cust = order.customer || {};
+    const summary = order.summary || {};
+    const now = new Date();
+    const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
+
+    return `✅ *ORDER CONFIRMED — #${order.id}*
+━━━━━━━━━━━━━━━━━━━
+Order *#${order.id}* has been *CONFIRMED* and scheduled for preparation.
+👤 *Customer:* ${cust.name || 'Customer'} (+91 ${cust.phone || ''})
+📍 *Address:* ${cust.address || 'Battala, Agartala'}
+💰 *Grand Total:* ₹${summary.grandTotal || 0} (${order.paymentMethod || 'COD'})
+🛵 *Rider Assigned:* ${order.rider || 'Unassigned'}
+⏰ *Timestamp:* ${timeStr}
+
+_GrossHub Dispatch Center • Battala_`;
+  },
+
+  async sendOrderConfirmedNotification(order) {
+    const cfg = this.getConfig();
+    if (!cfg.enabled) return { skipped: true };
+
+    const message = this.formatOrderConfirmedAdminMessage(order);
+    const targetPhone = cfg.targetPhone || '919862272399';
+
+    // 1. Chime sound
+    if (cfg.soundAlert) this.playChime();
+
+    // 2. Automated CallMeBot dispatch to Admin
+    if (cfg.callMeBotApiKey && cfg.callMeBotApiKey.trim().length > 0) {
+      this.dispatchCallMeBot(targetPhone, message, cfg.callMeBotApiKey.trim()).catch(() => {});
+    }
+
+    // 3. Webhook dispatch
+    if (cfg.webhookUrl && cfg.webhookUrl.trim().length > 0) {
+      this.dispatchWebhook(cfg.webhookUrl.trim(), order, message).catch(() => {});
+    }
+
+    return { success: true };
+  },
+
   async sendOrderNotification(order) {
     const cfg = this.getConfig();
     if (!cfg.enabled) {

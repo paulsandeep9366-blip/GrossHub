@@ -1867,20 +1867,6 @@ function handleCheckoutSubmit(e) {
     grandTotal: totals.grandTotal
   });
 
-  // WhatsApp dispatch to Store Admin (+91 9862272399)
-  if (typeof WhatsAppNotifier !== 'undefined') {
-    try {
-      const waCfg = WhatsAppNotifier.getConfig();
-      // Only pop up window if automated background delivery (CallMeBot/Webhook) is NOT active
-      if (waCfg.autoOpenDirectWa && !waCfg.callMeBotApiKey && !waCfg.webhookUrl) {
-        const waUrl = WhatsAppNotifier.getDirectWhatsAppUrl(order);
-        window.open(waUrl, '_blank');
-      }
-    } catch(e) {
-      console.warn('[Checkout] Direct WhatsApp dispatch blocked by browser:', e);
-    }
-  }
-
   // Clear cart
   Store.clearCart();
   activeCoupon = null;
@@ -1946,14 +1932,10 @@ function showOrderConfirmationModal(order) {
   const sendWaBtn = document.getElementById('btnSendReceiptWhatsApp');
   if (sendWaBtn) {
     sendWaBtn.onclick = () => {
-      if (typeof WhatsAppNotifier !== 'undefined' && typeof WhatsAppNotifier.getDirectWhatsAppUrl === 'function') {
-        const waUrl = WhatsAppNotifier.getDirectWhatsAppUrl(order);
-        window.open(waUrl, '_blank');
-      } else {
-        const config = Store.getConfig();
-        const text = encodeURIComponent(`Hi GrossHub! My Order *${order.id}* for ₹${order.summary?.grandTotal} has been placed. Please confirm delivery to ${order.customer?.address}.`);
-        window.open(`https://wa.me/91${config.phone1}?text=${text}`, '_blank');
-      }
+      const config = Store.getConfig();
+      const phone = config.phone1 || '9862272399';
+      const text = encodeURIComponent(`Hi GrossHub! I placed Order *${order.id}* for ₹${order.summary?.grandTotal || 0}. I would like to check the delivery status to ${order.customer?.address || 'my address'}.`);
+      window.open(`https://wa.me/91${phone}?text=${text}`, '_blank');
     };
   }
 

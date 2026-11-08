@@ -350,6 +350,9 @@ const RiderPanel = {
                 <a href="tel:${order.customer.phone}" class="btn-rider-tool btn-call">
                   📞 Call
                 </a>
+                <a href="https://wa.me/91${String(order.customer.phone).replace(/\D/g, '').slice(-10)}?text=${encodeURIComponent(`Hi ${order.customer?.name || 'Customer'}! I am your GrossHub delivery partner (${this.activeRider}) with your order #${order.id}. I am heading to your delivery address: ${order.customer?.address || ''}.`)}" target="_blank" class="btn-rider-tool btn-wa" title="Chat with customer on WhatsApp">
+                  💬 WhatsApp
+                </a>
               ` : ''}
               <a href="${mapsUrl}" target="_blank" class="btn-rider-tool btn-maps">
                 🗺️ Maps

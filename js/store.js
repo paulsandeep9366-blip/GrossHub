@@ -449,7 +449,7 @@ const Store = {
     return order;
   },
 
-  deleteOrder(orderId) {
+  async deleteOrder(orderId) {
     const orders = this.getOrders();
     const idx = orders.findIndex(o => o.id === orderId);
     if (idx === -1) return false;
@@ -457,15 +457,23 @@ const Store = {
     this.saveOrders(orders);
     // Remove from Firebase Firestore if available
     if (typeof FirebaseSync !== 'undefined' && FirebaseSync.isReady() && FirebaseSync.deleteOrder) {
-      FirebaseSync.deleteOrder(orderId).catch(e => console.warn('[Store] Firestore deleteOrder error:', e));
+      try {
+        await FirebaseSync.deleteOrder(orderId);
+      } catch (e) {
+        console.warn('[Store] Firestore deleteOrder error:', e);
+      }
     }
     return deleted;
   },
 
-  clearAllOrders() {
+  async clearAllOrders() {
     this.saveOrders([]);
     if (typeof FirebaseSync !== 'undefined' && FirebaseSync.isReady() && FirebaseSync.deleteAllOrders) {
-      FirebaseSync.deleteAllOrders().catch(e => console.warn('[Store] Firestore deleteAllOrders error:', e));
+      try {
+        await FirebaseSync.deleteAllOrders();
+      } catch (e) {
+        console.warn('[Store] Firestore deleteAllOrders error:', e);
+      }
     }
     return [];
   },
