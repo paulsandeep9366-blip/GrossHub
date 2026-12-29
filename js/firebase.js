@@ -13,6 +13,7 @@
 const FirebaseSync = {
   _db: null,
   _isReady: false,
+  _lastError: null,
   _ordersListener: null,
   _productsListener: null,
   _configListener: null,
@@ -86,13 +87,23 @@ const FirebaseSync = {
   _notifyOrdersChange(orders) {
     this._onOrdersChangeCallbacks.forEach(cb => { try { cb(orders); } catch (e) {} });
   },
-  _notifyStatusChange(isOnline) {
-    this._onStatusChangeCallbacks.forEach(cb => { try { cb(isOnline); } catch (e) {} });
+  _recordError(context, err) {
+    const code = err?.code || '';
+    const msg = err?.message || String(err || 'Unknown Firestore error');
+    this._lastError = { context, code, message: msg, timestamp: Date.now() };
+    console.error(`[FirebaseSync] ${context} error:`, err);
+    if (code === 'permission-denied' || /insufficient permissions/i.test(msg)) {
+      this._notifyStatusChange(false, 'permission-denied');
+    }
+  },
+  _notifyStatusChange(isOnline, reason = null) {
+    this._onStatusChangeCallbacks.forEach(cb => { try { cb(isOnline, reason); } catch (e) {} });
   },
   onStatusChange(cb) {
     if (typeof cb === 'function') {
       this._onStatusChangeCallbacks.push(cb);
-      cb(this._isReady && !!this._db);
+      const denied = this._lastError?.code === 'permission-denied';
+      cb(!denied && this._isReady && !!this._db, denied ? 'permission-denied' : null);
     }
   },
 
@@ -172,7 +183,7 @@ const FirebaseSync = {
       snapshot.forEach(doc => orders.push(doc.data()));
       return orders;
     } catch (e) {
-      console.error('[FirebaseSync] fetchOrders error:', e);
+      this._recordError('fetchOrders', e);
       return null;
     }
   },
@@ -190,9 +201,10 @@ const FirebaseSync = {
           if (typeof Store !== 'undefined') {
             try { localStorage.setItem(Store.KEYS.ORDERS, JSON.stringify(orders)); } catch (e) {}
           }
+          this._notifyStatusChange(true, null);
           this._onOrdersChangeCallbacks.forEach(cb => { try { cb(orders); } catch (e) {} });
           console.log('[FirebaseSync] Orders synced:', orders.length);
-        }, (err) => console.error('[FirebaseSync] Orders listener error:', err));
+        }, (err) => this._recordError('Orders listener', err));
       console.log('[FirebaseSync] Orders listener started ✓');
     } catch (e) {
       console.error('[FirebaseSync] startOrdersListener error:', e);
@@ -318,10 +330,12 @@ const FirebaseSync = {
     if (!db || !config) return false;
     try {
       await db.collection(this.COLLECTIONS.CONFIG).doc(this.CONFIG_DOC_ID).set(config, { merge: true });
+      this._lastError = null;
+      this._notifyStatusChange(true, null);
       console.log('[FirebaseSync] Config saved.');
       return true;
     } catch (e) {
-      console.error('[FirebaseSync] saveConfig error:', e);
+      this._recordError('saveConfig', e);
       return false;
     }
   },
@@ -333,7 +347,7 @@ const FirebaseSync = {
       const doc = await db.collection(this.COLLECTIONS.CONFIG).doc(this.CONFIG_DOC_ID).get();
       return doc.exists ? doc.data() : null;
     } catch (e) {
-      console.error('[FirebaseSync] fetchConfig error:', e);
+      this._recordError('fetchConfig', e);
       return null;
     }
   },
@@ -351,11 +365,15 @@ const FirebaseSync = {
             try {
               const defaults = typeof DEFAULT_SHOP_CONFIG !== 'undefined' ? DEFAULT_SHOP_CONFIG : {};
               localStorage.setItem(Store.KEYS.CONFIG, JSON.stringify({ ...defaults, ...config }));
+              if (config.whatsappNotifications && typeof config.whatsappNotifications === 'object') {
+                localStorage.setItem('grosshub_whatsapp_settings', JSON.stringify(config.whatsappNotifications));
+              }
             } catch (e) {}
           }
+          this._notifyStatusChange(true, null);
           this._onConfigChangeCallbacks.forEach(cb => { try { cb(config); } catch (e) {} });
           console.log('[FirebaseSync] Config synced.');
-        }, (err) => console.error('[FirebaseSync] Config listener error:', err));
+        }, (err) => this._recordError('Config listener', err));
       console.log('[FirebaseSync] Config listener started ✓');
     } catch (e) {
       console.error('[FirebaseSync] startConfigListener error:', e);
@@ -382,14 +400,19 @@ const FirebaseSync = {
   async hydrate() {
     if (!this.isReady()) return;
     try {
-      // Orders: Firestore is single source of truth for cloud sync across devices
-      const fsOrders = await this.fetchOrders();
-      if (Array.isArray(fsOrders) && typeof Store !== 'undefined') {
-        localStorage.setItem(Store.KEYS.ORDERS, JSON.stringify(fsOrders));
-        console.log('[FirebaseSync] Orders hydrated:', fsOrders.length);
-        this._notifyOrdersChange(fsOrders);
+      // 1. Config FIRST so WhatsApp API keys/webhooks are ready before order alerts fire
+      const fsConfig = await this.fetchConfig();
+      if (fsConfig && typeof Store !== 'undefined') {
+        const defaults = typeof DEFAULT_SHOP_CONFIG !== 'undefined' ? DEFAULT_SHOP_CONFIG : {};
+        const mergedConfig = { ...defaults, ...fsConfig };
+        localStorage.setItem(Store.KEYS.CONFIG, JSON.stringify(mergedConfig));
+        if (fsConfig.whatsappNotifications && typeof fsConfig.whatsappNotifications === 'object') {
+          localStorage.setItem('grosshub_whatsapp_settings', JSON.stringify(fsConfig.whatsappNotifications));
+        }
+        console.log('[FirebaseSync] Config hydrated.');
+        this._notifyConfigChange(mergedConfig);
       }
-      // Products: overlay Firestore cloud data onto baseline catalog
+      // 2. Products: overlay Firestore cloud data onto baseline catalog
       const fsProducts = await this.fetchProducts();
       if (fsProducts && fsProducts.length > 0 && typeof Store !== 'undefined') {
         const localProducts = Store.getProducts();
@@ -406,14 +429,12 @@ const FirebaseSync = {
         console.log('[FirebaseSync] Products hydrated:', merged.length);
         this._notifyProductsChange(merged);
       }
-      // Config
-      const fsConfig = await this.fetchConfig();
-      if (fsConfig && typeof Store !== 'undefined') {
-        const defaults = typeof DEFAULT_SHOP_CONFIG !== 'undefined' ? DEFAULT_SHOP_CONFIG : {};
-        const mergedConfig = { ...defaults, ...fsConfig };
-        localStorage.setItem(Store.KEYS.CONFIG, JSON.stringify(mergedConfig));
-        console.log('[FirebaseSync] Config hydrated.');
-        this._notifyConfigChange(mergedConfig);
+      // 3. Orders: Firestore is single source of truth for cloud sync across devices
+      const fsOrders = await this.fetchOrders();
+      if (Array.isArray(fsOrders) && typeof Store !== 'undefined') {
+        localStorage.setItem(Store.KEYS.ORDERS, JSON.stringify(fsOrders));
+        console.log('[FirebaseSync] Orders hydrated:', fsOrders.length);
+        this._notifyOrdersChange(fsOrders);
       }
     } catch (e) {
       console.warn('[FirebaseSync] Hydration error (non-fatal):', e);

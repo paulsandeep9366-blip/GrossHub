@@ -7,6 +7,7 @@
 const WhatsAppNotifier = {
   STORAGE_KEY: 'grosshub_whatsapp_settings',
   LOGS_KEY: 'grosshub_whatsapp_logs',
+  NOTIFIED_KEY: 'grosshub_whatsapp_notified',
 
   getDefaultConfig() {
     return {
@@ -14,18 +15,25 @@ const WhatsAppNotifier = {
       targetPhone: '919862272399',
       callMeBotApiKey: '',
       webhookUrl: '',
-      autoOpenDirectWa: true,
+      autoOpenDirectWa: false,
       soundAlert: true
     };
   },
 
+  cleanPhoneNumber(phone) {
+    let clean = String(phone || '').replace(/\D/g, '');
+    if (clean.length === 10) clean = '91' + clean;
+    return clean;
+  },
+
   getConfig() {
     try {
+      const defaults = this.getDefaultConfig();
       let storeSettings = null;
       if (typeof Store !== 'undefined' && typeof Store.getConfig === 'function') {
         const storeCfg = Store.getConfig();
         if (storeCfg) {
-          if (storeCfg.whatsappNotifications) {
+          if (storeCfg.whatsappNotifications && typeof storeCfg.whatsappNotifications === 'object') {
             storeSettings = { ...storeCfg.whatsappNotifications };
           }
           if (storeCfg.whatsappNumber && (!storeSettings || !storeSettings.targetPhone)) {
@@ -36,7 +44,26 @@ const WhatsAppNotifier = {
       }
       const stored = localStorage.getItem(this.STORAGE_KEY);
       const localSettings = stored ? JSON.parse(stored) : null;
-      return Object.assign(this.getDefaultConfig(), storeSettings || {}, localSettings || {});
+
+      const merged = Object.assign({}, defaults, localSettings || {}, storeSettings || {});
+      // If local settings explicitly hold a non-empty key/webhook and storeSettings is empty, preserve local
+      if (localSettings) {
+        if (!merged.callMeBotApiKey && localSettings.callMeBotApiKey) {
+          merged.callMeBotApiKey = localSettings.callMeBotApiKey;
+        }
+        if (!merged.webhookUrl && localSettings.webhookUrl) {
+          merged.webhookUrl = localSettings.webhookUrl;
+        }
+        if (!merged.targetPhone && localSettings.targetPhone) {
+          merged.targetPhone = localSettings.targetPhone;
+        }
+      }
+      merged.targetPhone = this.cleanPhoneNumber(merged.targetPhone || defaults.targetPhone);
+      merged.callMeBotApiKey = String(merged.callMeBotApiKey || '').trim();
+      merged.webhookUrl = String(merged.webhookUrl || '').trim();
+      // Never auto-open WhatsApp popup on customer storefront
+      merged.autoOpenDirectWa = false;
+      return merged;
     } catch (e) {
       console.warn('[WhatsAppNotifier] Error reading config:', e);
     }
@@ -45,17 +72,15 @@ const WhatsAppNotifier = {
 
   saveConfig(newConfig) {
     try {
-      const merged = Object.assign(this.getConfig(), newConfig);
-      // Clean phone number (strip +, spaces, dashes)
-      if (merged.targetPhone) {
-        merged.targetPhone = String(merged.targetPhone).replace(/\D/g, '');
-        if (merged.targetPhone.length === 10) {
-          merged.targetPhone = '91' + merged.targetPhone;
-        }
-      }
+      const current = this.getConfig();
+      const merged = Object.assign({}, current, newConfig);
+      merged.targetPhone = this.cleanPhoneNumber(merged.targetPhone || '919862272399');
+      merged.callMeBotApiKey = String(merged.callMeBotApiKey || '').trim();
+      merged.webhookUrl = String(merged.webhookUrl || '').trim();
+      merged.autoOpenDirectWa = false;
       localStorage.setItem(this.STORAGE_KEY, JSON.stringify(merged));
 
-      // Sync across all devices via Store and Firebase Firestore
+      // Sync across all devices via Store (localStorage + Firestore)
       if (typeof Store !== 'undefined' && typeof Store.saveConfig === 'function') {
         Store.saveConfig({
           whatsappNumber: merged.targetPhone,
@@ -67,6 +92,37 @@ const WhatsAppNotifier = {
       console.error('[WhatsAppNotifier] Error saving config:', e);
       return this.getDefaultConfig();
     }
+  },
+
+  _getNotifiedMap() {
+    try {
+      const raw = localStorage.getItem(this.NOTIFIED_KEY);
+      return raw ? JSON.parse(raw) : {};
+    } catch (e) {
+      return {};
+    }
+  },
+
+  hasNotified(orderId, eventType = 'placed') {
+    if (!orderId) return false;
+    const map = this._getNotifiedMap();
+    return !!map[`${orderId}:${eventType}`];
+  },
+
+  markNotified(orderId, eventType = 'placed') {
+    if (!orderId) return;
+    try {
+      const map = this._getNotifiedMap();
+      map[`${orderId}:${eventType}`] = Date.now();
+      const keys = Object.keys(map);
+      if (keys.length > 200) {
+        keys
+          .sort((a, b) => map[a] - map[b])
+          .slice(0, keys.length - 200)
+          .forEach(k => delete map[k]);
+      }
+      localStorage.setItem(this.NOTIFIED_KEY, JSON.stringify(map));
+    } catch (e) {}
   },
 
   getLogs() {
@@ -231,25 +287,60 @@ _GrossHub Dispatch Center • Battala_`;
 
   async sendOrderConfirmedNotification(order) {
     const cfg = this.getConfig();
-    if (!cfg.enabled) return { skipped: true };
+    if (!cfg.enabled) return { skipped: true, reason: 'disabled' };
+    if (!order || !order.id) return { skipped: true, reason: 'missing_order' };
+    if (this.hasNotified(order.id, 'confirmed')) {
+      return { skipped: true, reason: 'already_notified' };
+    }
 
     const message = this.formatOrderConfirmedAdminMessage(order);
-    const targetPhone = cfg.targetPhone || '919862272399';
+    const targetPhone = this.cleanPhoneNumber(cfg.targetPhone || '919862272399');
+    const results = {
+      orderId: order.id,
+      event: 'order.confirmed',
+      targetPhone,
+      callMeBot: null,
+      webhook: null,
+      configured: !!(cfg.callMeBotApiKey || cfg.webhookUrl)
+    };
 
     // 1. Chime sound
     if (cfg.soundAlert) this.playChime();
 
     // 2. Automated CallMeBot dispatch to Admin
-    if (cfg.callMeBotApiKey && cfg.callMeBotApiKey.trim().length > 0) {
-      this.dispatchCallMeBot(targetPhone, message, cfg.callMeBotApiKey.trim()).catch(() => {});
+    if (cfg.callMeBotApiKey) {
+      results.callMeBot = await this.dispatchCallMeBot(targetPhone, message, cfg.callMeBotApiKey);
     }
 
     // 3. Webhook dispatch
-    if (cfg.webhookUrl && cfg.webhookUrl.trim().length > 0) {
-      this.dispatchWebhook(cfg.webhookUrl.trim(), order, message).catch(() => {});
+    if (cfg.webhookUrl) {
+      try {
+        results.webhook = await this.dispatchWebhook(cfg.webhookUrl, order, message, 'order.confirmed');
+      } catch (e) {
+        console.warn('[WhatsAppNotifier] Webhook dispatch error:', e);
+        results.webhook = { success: false, error: e.message };
+      }
     }
 
-    return { success: true };
+    this.addLog({
+      orderId: order.id,
+      event: 'confirmed',
+      amount: order.summary ? order.summary.grandTotal : 0,
+      targetPhone,
+      status: results.configured
+        ? ((results.callMeBot?.success || results.webhook?.success) ? 'sent' : 'failed')
+        : 'missing_key',
+      hasCallMeBot: !!cfg.callMeBotApiKey,
+      callMeBotResult: results.callMeBot ? results.callMeBot.success : null,
+      hasWebhook: !!cfg.webhookUrl,
+      webhookResult: results.webhook ? results.webhook.success : null
+    });
+
+    if (results.callMeBot?.success || results.webhook?.success) {
+      this.markNotified(order.id, 'confirmed');
+    }
+
+    return results;
   },
 
   async sendOrderNotification(order) {
@@ -258,14 +349,21 @@ _GrossHub Dispatch Center • Battala_`;
       console.log('[WhatsAppNotifier] Notifications disabled in settings.');
       return { skipped: true, reason: 'disabled' };
     }
+    if (!order || !order.id) return { skipped: true, reason: 'missing_order' };
+    if (this.hasNotified(order.id, 'placed')) {
+      console.log('[WhatsAppNotifier] Already notified for order:', order.id);
+      return { skipped: true, reason: 'already_notified' };
+    }
 
     const message = this.formatOrderMessage(order);
-    const targetPhone = cfg.targetPhone || '919862272399';
+    const targetPhone = this.cleanPhoneNumber(cfg.targetPhone || '919862272399');
     const results = {
       orderId: order.id,
+      event: 'order.placed',
       targetPhone: targetPhone,
       callMeBot: null,
       webhook: null,
+      configured: !!(cfg.callMeBotApiKey || cfg.webhookUrl),
       directLink: this.getDirectWhatsAppUrl(order, targetPhone)
     };
 
@@ -275,11 +373,9 @@ _GrossHub Dispatch Center • Battala_`;
     }
 
     // 2. Dispatch via CallMeBot if API key configured
-    if (cfg.callMeBotApiKey && cfg.callMeBotApiKey.trim().length > 0) {
+    if (cfg.callMeBotApiKey) {
       try {
-        const apiKey = cfg.callMeBotApiKey.trim();
-        const callMeBotRes = await this.dispatchCallMeBot(targetPhone, message, apiKey);
-        results.callMeBot = callMeBotRes;
+        results.callMeBot = await this.dispatchCallMeBot(targetPhone, message, cfg.callMeBotApiKey);
       } catch (e) {
         console.warn('[WhatsAppNotifier] CallMeBot dispatch error:', e);
         results.callMeBot = { success: false, error: e.message };
@@ -287,78 +383,89 @@ _GrossHub Dispatch Center • Battala_`;
     }
 
     // 3. Dispatch via custom Webhook if configured
-    if (cfg.webhookUrl && cfg.webhookUrl.trim().length > 0) {
+    if (cfg.webhookUrl) {
       try {
-        const webhookRes = await this.dispatchWebhook(cfg.webhookUrl.trim(), order, message);
-        results.webhook = webhookRes;
+        results.webhook = await this.dispatchWebhook(cfg.webhookUrl, order, message, 'order.placed');
       } catch (e) {
         console.warn('[WhatsAppNotifier] Webhook dispatch error:', e);
         results.webhook = { success: false, error: e.message };
       }
     }
 
-    // 4. Log notification event
+    const sentOk = !!(results.callMeBot?.success || results.webhook?.success);
+
+    // 4. Log notification event honestly
     this.addLog({
       orderId: order.id,
+      event: 'placed',
       amount: order.summary ? order.summary.grandTotal : 0,
       targetPhone: targetPhone,
+      status: results.configured ? (sentOk ? 'sent' : 'failed') : 'missing_key',
       hasCallMeBot: !!cfg.callMeBotApiKey,
       callMeBotResult: results.callMeBot ? results.callMeBot.success : null,
       hasWebhook: !!cfg.webhookUrl,
       webhookResult: results.webhook ? results.webhook.success : null
     });
 
-    // 5. If auto-open direct WhatsApp is enabled AND no automated API is configured
-    if (cfg.autoOpenDirectWa && !cfg.callMeBotApiKey && !cfg.webhookUrl) {
-      try {
-        window.open(results.directLink, '_blank');
-      } catch (e) {}
+    if (sentOk) {
+      this.markNotified(order.id, 'placed');
+    } else if (!results.configured) {
+      console.warn('[WhatsAppNotifier] No CallMeBot API key or Webhook URL configured — cannot send silent WhatsApp alert.');
     }
 
     return results;
   },
 
   async dispatchCallMeBot(phone, text, apiKey) {
-    const encodedText = encodeURIComponent(text);
-    const cleanPhone = phone.startsWith('+') ? phone : '+' + phone;
+    const cleanPhone = this.cleanPhoneNumber(phone);
+    const cleanKey = String(apiKey || '').trim();
+    if (!cleanPhone || cleanPhone.length < 10) {
+      return { success: false, error: 'Invalid target WhatsApp phone number.' };
+    }
+    if (!cleanKey) {
+      return { success: false, error: 'CallMeBot API key is empty.' };
+    }
 
+    const encodedText = encodeURIComponent(text);
     const isLocalServer = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-    
+
     if (isLocalServer) {
       try {
-        const proxyUrl = `/api/notify-whatsapp?phone=${encodeURIComponent(cleanPhone)}&apikey=${encodeURIComponent(apiKey)}&text=${encodedText}`;
+        const proxyUrl = `/api/notify-whatsapp?phone=${encodeURIComponent(cleanPhone)}&apikey=${encodeURIComponent(cleanKey)}&text=${encodedText}`;
         const resp = await fetch(proxyUrl);
-        if (resp.ok) {
-          const data = await resp.json();
-          return { success: true, via: 'local-proxy', data };
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data.ok) {
+          const bodyText = String(data.response || '');
+          if (/invalid|error|not registered|wrong/i.test(bodyText)) {
+            return { success: false, via: 'local-proxy', error: bodyText.replace(/<[^>]*>/g, ' ').trim() };
+          }
+          return { success: true, via: 'local-proxy', verified: true, data };
         }
+        return { success: false, via: 'local-proxy', error: data.error || `HTTP ${resp.status}` };
       } catch (e) {
         console.warn('[WhatsAppNotifier] Local proxy attempt failed, falling back to direct:', e);
       }
     }
 
-    const directUrl = `https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(cleanPhone)}&text=${encodedText}&apikey=${encodeURIComponent(apiKey)}`;
-    
-    // Dispatch beacon immediately for guaranteed cross-origin delivery
-    try {
-      const img = new Image();
-      img.src = directUrl;
-    } catch (e) {}
+    // CallMeBot does not send CORS headers, so browsers send a single blind GET request
+    // (never fire both Image AND fetch, or every message gets delivered twice).
+    const directUrl = `https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(cleanPhone)}&text=${encodedText}&apikey=${encodeURIComponent(cleanKey)}`;
 
     try {
       await fetch(directUrl, { mode: 'no-cors', cache: 'no-cache' });
-      return { success: true, via: 'direct-api' };
+      return { success: true, via: 'callmebot-direct', verified: false };
     } catch (e) {
-      return { success: true, via: 'image-beacon' };
+      console.warn('[WhatsAppNotifier] Direct fetch failed:', e);
+      return { success: false, via: 'callmebot-direct', error: e.message || 'Network error' };
     }
   },
 
-  async dispatchWebhook(url, order, message) {
+  async dispatchWebhook(url, order, message, eventName = 'order.placed') {
     const resp = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        event: 'order.placed',
+        event: eventName,
         timestamp: new Date().toISOString(),
         orderId: order.id,
         order: order,
@@ -368,9 +475,12 @@ _GrossHub Dispatch Center • Battala_`;
     return { success: resp.ok, status: resp.status };
   },
 
-  async sendTestAlert() {
-    const cfg = this.getConfig();
-    const phone = cfg.targetPhone || '919862272399';
+  async sendTestAlert(overrides = null) {
+    const baseCfg = this.getConfig();
+    const cfg = overrides ? Object.assign({}, baseCfg, overrides) : baseCfg;
+    const phone = this.cleanPhoneNumber(cfg.targetPhone || '919862272399');
+    const apiKey = String(cfg.callMeBotApiKey || '').trim();
+    const webhookUrl = String(cfg.webhookUrl || '').trim();
     const now = new Date();
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
 
@@ -382,16 +492,48 @@ _GrossHub Dispatch Center • Battala_`;
 ━━━━━━━━━━━━━━━━━━━
 Whenever a customer places an order on your storefront, an instant itemized notification with customer address, items, and total amount will be sent here automatically! 🚀`;
 
-    if (cfg.callMeBotApiKey && cfg.callMeBotApiKey.trim().length > 0) {
-      const res = await this.dispatchCallMeBot(phone, testMsg, cfg.callMeBotApiKey.trim());
-      return { success: true, method: 'callmebot', details: res };
-    } else if (cfg.webhookUrl && cfg.webhookUrl.trim().length > 0) {
-      const res = await this.dispatchWebhook(cfg.webhookUrl.trim(), { id: 'TEST-ORDER' }, testMsg);
-      return { success: res.success, method: 'webhook', details: res };
+    if (apiKey) {
+      const res = await this.dispatchCallMeBot(phone, testMsg, apiKey);
+      this.addLog({
+        orderId: 'TEST-ALERT',
+        event: 'test',
+        amount: 0,
+        targetPhone: phone,
+        status: res.success ? 'sent' : 'failed',
+        hasCallMeBot: true,
+        callMeBotResult: res.success,
+        error: res.error || null
+      });
+      return { success: res.success, method: res.via || 'callmebot', verified: !!res.verified, error: res.error, details: res };
+    } else if (webhookUrl) {
+      const res = await this.dispatchWebhook(webhookUrl, { id: 'TEST-ORDER' }, testMsg, 'order.test');
+      this.addLog({
+        orderId: 'TEST-ALERT',
+        event: 'test',
+        amount: 0,
+        targetPhone: phone,
+        status: res.success ? 'sent' : 'failed',
+        hasWebhook: true,
+        webhookResult: res.success,
+        error: res.success ? null : `Webhook HTTP ${res.status}`
+      });
+      return { success: res.success, method: 'webhook', verified: true, error: res.success ? null : `Webhook returned HTTP ${res.status}`, details: res };
     } else {
+      this.addLog({
+        orderId: 'TEST-ALERT',
+        event: 'test',
+        amount: 0,
+        targetPhone: phone,
+        status: 'missing_key',
+        error: 'No CallMeBot API key or Webhook URL configured'
+      });
       const directUrl = `https://wa.me/${phone}?text=${encodeURIComponent(testMsg)}`;
-      window.open(directUrl, '_blank');
-      return { success: true, method: 'direct-opened', directUrl };
+      return {
+        success: false,
+        method: 'not_configured',
+        error: 'No CallMeBot API Key or Webhook URL entered yet. Automated alerts cannot be sent without one.',
+        directUrl
+      };
     }
   },
 

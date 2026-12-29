@@ -27,6 +27,7 @@ const AdminPanel = {
   currentInvoiceOrderId: null,
   currentInvoiceOrder: null,
   knownOrderIds: new Set(),
+  _ordersHydrated: false,
   _pollTimer: null,
 
   formatStatusLabel(status) {
@@ -90,9 +91,21 @@ const AdminPanel = {
     }
   },
 
-  checkForNewOrdersAndRefresh() {
+  checkForNewOrdersAndRefresh(source = 'poll') {
     try {
       const orders = (typeof Store !== 'undefined' && Store.getOrders) ? Store.getOrders() : [];
+
+      // On first cloud hydration, seed known IDs without spamming alerts for old orders
+      if (source === 'firestore' && !this._ordersHydrated) {
+        this._ordersHydrated = true;
+        this.knownOrderIds = new Set(orders.map(o => o.id));
+        this.renderMetrics();
+        if (this.isAuthenticated && this.activeTab === 'orders') {
+          this.renderOrders();
+        }
+        return;
+      }
+
       const newOrders = orders.filter(o => !this.knownOrderIds.has(o.id));
 
       if (newOrders.length > 0) {
@@ -101,6 +114,10 @@ const AdminPanel = {
           const custName = o.customer?.name || 'Customer';
           const total = o.summary?.grandTotal || 0;
           showToast(`🔔 New Order ${o.id} received! ₹${total} (${custName})`, 'success');
+          // Send WhatsApp notification (deduplicated inside WhatsAppNotifier)
+          if (typeof WhatsAppNotifier !== 'undefined' && typeof WhatsAppNotifier.sendOrderNotification === 'function') {
+            WhatsAppNotifier.sendOrderNotification(o).catch(e => console.warn('[AdminPanel] WhatsApp alert error:', e));
+          }
         });
         this.playOrderNotificationSound();
         if ('Notification' in window && Notification.permission === 'granted') {
@@ -109,9 +126,8 @@ const AdminPanel = {
             body: `Order ${latest.id} (₹${latest.summary?.grandTotal || 0}) by ${latest.customer?.name || 'Customer'}`
           });
         }
-        // Send WhatsApp notification if pending
-        if (typeof WhatsAppNotifier !== 'undefined' && newOrders[0]) {
-          WhatsAppNotifier.sendOrderNotification(newOrders[0]).catch(e => console.warn('[AdminPanel] WhatsApp alert error:', e));
+        if (this.activeTab === 'settings') {
+          this.renderWhatsAppLogs();
         }
       } else {
         this.knownOrderIds = new Set(orders.map(o => o.id));
@@ -133,27 +149,26 @@ const AdminPanel = {
     const maxAttempts = 20;
     const tryRegister = () => {
       if (typeof FirebaseSync !== 'undefined' && FirebaseSync.isReady()) {
-        // Status pill listener
-        FirebaseSync.onStatusChange((isOnline) => {
-          self.updateCloudStatusPill(isOnline);
+        // Status pill listener (reflects permission-denied honestly)
+        FirebaseSync.onStatusChange((isOnline, reason) => {
+          self.updateCloudStatusPill(isOnline, reason);
         });
         // Orders: refresh admin order table & play notifications in real-time
-        FirebaseSync.onOrdersChange((orders) => {
-          self.checkForNewOrdersAndRefresh();
+        FirebaseSync.onOrdersChange(() => {
+          self.checkForNewOrdersAndRefresh('firestore');
         });
         // Products: refresh product list in real-time
-        FirebaseSync.onProductsChange((products) => {
+        FirebaseSync.onProductsChange(() => {
           if (self.isAuthenticated && self.activeTab === 'products') {
             self.renderProducts && self.renderProducts();
           }
         });
         // Config: refresh settings in real-time
-        FirebaseSync.onConfigChange((config) => {
+        FirebaseSync.onConfigChange(() => {
           if (self.isAuthenticated && self.activeTab === 'settings') {
             self.loadSettingsForm && self.loadSettingsForm();
           }
         });
-        self.updateCloudStatusPill(true);
         console.log('[AdminPanel] Firestore real-time sync registered.');
       } else if (attempts < maxAttempts) {
         attempts++;
@@ -165,10 +180,16 @@ const AdminPanel = {
     setTimeout(tryRegister, 300);
   },
 
-  updateCloudStatusPill(isOnline) {
+  updateCloudStatusPill(isOnline, reason = null) {
     const pill = document.getElementById('adminCloudStatusPill');
     if (!pill) return;
-    if (isOnline) {
+    if (reason === 'permission-denied') {
+      pill.style.background = '#fee2e2';
+      pill.style.color = '#991b1b';
+      pill.style.border = '1px solid #fecaca';
+      pill.innerHTML = '<span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#ef4444;"></span> 🔴 Cloud Blocked (Firestore Rules)';
+      pill.title = 'Firestore returned PERMISSION_DENIED. Update Security Rules in Firebase Console (project: grosshub-ad4e7).';
+    } else if (isOnline) {
       pill.style.background = '#dcfce7';
       pill.style.color = '#15803d';
       pill.style.border = '1px solid #bbf7d0';
@@ -1150,6 +1171,7 @@ Are you sure you want to proceed?`);
           badge.textContent = '🟡 Setup Key for Auto Alerts';
         }
       }
+      this.renderWhatsAppLogs();
     }
 
   },
@@ -2181,9 +2203,9 @@ Are you sure you want to proceed?`);
     this.renderOrders();
   },
 
-  handleSaveWhatsAppSettings() {
+  async handleSaveWhatsAppSettings() {
     if (typeof WhatsAppNotifier === 'undefined') {
-      this.showToast('WhatsApp Notification engine not loaded.', 'error');
+      showToast('WhatsApp Notification engine not loaded.', 'error');
       return;
     }
     const enabled = document.getElementById('adminWaAlertsEnabled')?.checked !== false;
@@ -2197,6 +2219,15 @@ Are you sure you want to proceed?`);
       callMeBotApiKey,
       webhookUrl
     });
+
+    // Explicitly verify cloud sync to Firestore so admin knows immediately if rules block it
+    let cloudSynced = false;
+    if (typeof FirebaseSync !== 'undefined' && FirebaseSync.isReady()) {
+      cloudSynced = await FirebaseSync.saveConfig({
+        whatsappNumber: saved.targetPhone,
+        whatsappNotifications: saved
+      });
+    }
 
     const badge = document.getElementById('adminWaStatusBadge');
     if (badge) {
@@ -2217,39 +2248,96 @@ Are you sure you want to proceed?`);
 
     const feedback = document.getElementById('adminWaStatusFeedback');
     if (feedback) {
-      feedback.style.color = '#15803d';
-      feedback.textContent = `✓ WhatsApp alert settings saved for +${saved.targetPhone}!`;
-      setTimeout(() => { feedback.textContent = ''; }, 4000);
+      if (!saved.callMeBotApiKey && !saved.webhookUrl) {
+        feedback.style.color = '#b45309';
+        feedback.textContent = '⚠️ Saved locally, but NO CallMeBot API Key or Webhook URL is set yet.';
+      } else if (cloudSynced) {
+        feedback.style.color = '#15803d';
+        feedback.textContent = `✓ Saved & synced to grosshub.in cloud for +${saved.targetPhone}!`;
+      } else {
+        feedback.style.color = '#b91c1c';
+        feedback.textContent = `⚠️ Saved in this browser only — Cloud sync failed (check Firestore Security Rules).`;
+      }
     }
-    this.showToast(`WhatsApp alert settings saved for +${saved.targetPhone}!`, 'success');
+
+    if (!saved.callMeBotApiKey && !saved.webhookUrl) {
+      showToast('Enter a CallMeBot API Key or Webhook URL to enable automated WhatsApp alerts.', 'warning');
+    } else if (cloudSynced) {
+      showToast(`WhatsApp alert settings saved & synced to cloud for +${saved.targetPhone}!`, 'success');
+    } else {
+      showToast('WhatsApp settings saved locally, but Firestore sync failed (permission-denied). Update Firebase rules!', 'warning');
+    }
+    this.renderWhatsAppLogs();
   },
 
   async handleTestWhatsAppAlert() {
     if (typeof WhatsAppNotifier === 'undefined') {
-      this.showToast('WhatsApp Notification engine not loaded.', 'error');
+      showToast('WhatsApp Notification engine not loaded.', 'error');
       return;
     }
     const feedback = document.getElementById('adminWaStatusFeedback');
+    const overrides = {
+      targetPhone: document.getElementById('adminWaTargetPhone')?.value.trim() || '919862272399',
+      callMeBotApiKey: document.getElementById('adminWaCallMeBotKey')?.value.trim() || '',
+      webhookUrl: document.getElementById('adminWaWebhookUrl')?.value.trim() || ''
+    };
+
     if (feedback) {
       feedback.style.color = '#0284c7';
       feedback.textContent = '⏳ Sending test WhatsApp alert...';
     }
 
     try {
-      const res = await WhatsAppNotifier.sendTestAlert();
-      if (feedback) {
-        feedback.style.color = '#15803d';
-        feedback.textContent = `✓ Test alert sent via ${res.method}!`;
-        setTimeout(() => { feedback.textContent = ''; }, 5000);
+      const res = await WhatsAppNotifier.sendTestAlert(overrides);
+      if (!res.success) {
+        if (feedback) {
+          feedback.style.color = '#b91c1c';
+          feedback.textContent = `✗ ${res.error || 'Could not send test alert.'}`;
+        }
+        showToast(res.error || 'Test alert failed — check your CallMeBot API key.', 'error');
+      } else if (res.verified) {
+        if (feedback) {
+          feedback.style.color = '#15803d';
+          feedback.textContent = `✓ Test alert delivered via ${res.method}! Check WhatsApp (+${overrides.targetPhone}).`;
+        }
+        showToast('Test WhatsApp alert delivered! Check your phone.', 'success');
+      } else {
+        if (feedback) {
+          feedback.style.color = '#15803d';
+          feedback.textContent = `✓ Request sent to CallMeBot for +${overrides.targetPhone}. If no message arrives in 30s, verify your API Key.`;
+        }
+        showToast('Test request sent to CallMeBot! Check your WhatsApp.', 'info');
       }
-      this.showToast('Test WhatsApp alert dispatched successfully!', 'success');
     } catch (e) {
       if (feedback) {
         feedback.style.color = '#b91c1c';
         feedback.textContent = `✗ Error: ${e.message}`;
       }
-      this.showToast(`Error sending test: ${e.message}`, 'error');
+      showToast(`Error sending test: ${e.message}`, 'error');
     }
+    this.renderWhatsAppLogs();
+  },
+
+  renderWhatsAppLogs() {
+    const el = document.getElementById('adminWaLogsList');
+    if (!el || typeof WhatsAppNotifier === 'undefined') return;
+    const logs = WhatsAppNotifier.getLogs().slice(0, 5);
+    if (logs.length === 0) {
+      el.innerHTML = '<div style="font-size:0.78rem; color:#64748b;">No WhatsApp alert attempts logged yet.</div>';
+      return;
+    }
+    el.innerHTML = logs.map(l => {
+      const time = new Date(l.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      const label = l.status === 'sent'
+        ? '<span style="color:#15803d; font-weight:700;">SENT</span>'
+        : l.status === 'missing_key'
+          ? '<span style="color:#b45309; font-weight:700;">MISSING KEY</span>'
+          : '<span style="color:#b91c1c; font-weight:700;">FAILED</span>';
+      return `<div style="display:flex; justify-content:space-between; gap:8px; font-size:0.78rem; padding:4px 0; border-bottom:1px dashed #e2e8f0;">
+        <span>${label} • <strong>${escapeHTML(l.orderId || 'ORDER')}</strong> (${escapeHTML(l.event || 'placed')}) → +${escapeHTML(l.targetPhone || '')}${l.error ? ` — <span style="color:#b91c1c;">${escapeHTML(l.error)}</span>` : ''}</span>
+        <span style="color:#64748b; white-space:nowrap;">${time}</span>
+      </div>`;
+    }).join('');
   },
 
   handlePurgeDemoData() {
