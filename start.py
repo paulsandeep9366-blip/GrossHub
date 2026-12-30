@@ -54,6 +54,74 @@ def open_browser(url, delay=0.5):
         print("Note: Could not open browser automatically (" + str(e) + "). Visit: " + url)
 
 class CustomHandler(SimpleHTTPRequestHandler):
+    def _send_json(self, status_code, payload):
+        import json
+        self.send_response(status_code)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        self.end_headers()
+        self.wfile.write(json.dumps(payload).encode('utf-8'))
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        self.end_headers()
+
+    def do_POST(self):
+        clean_path = self.path.split('?')[0].split('#')[0]
+
+        # ntfy Push Notification Proxy (bypasses ntfy.sh browser Origin 403 block)
+        if clean_path == '/api/notify-ntfy':
+            import urllib.request
+            import urllib.error
+            import json
+
+            try:
+                content_len = int(self.headers.get('Content-Length', 0))
+                raw_body = self.rfile.read(content_len) if content_len > 0 else b'{}'
+                payload = json.loads(raw_body.decode('utf-8'))
+            except Exception as e:
+                self._send_json(400, {'ok': False, 'error': f'Invalid JSON body: {e}'})
+                return
+
+            server = str(payload.pop('server', 'https://ntfy.sh') or 'https://ntfy.sh').strip().rstrip('/')
+            topic = str(payload.get('topic', '') or '').strip()
+            if not topic:
+                self._send_json(400, {'ok': False, 'error': 'Missing ntfy topic'})
+                return
+            if not server.startswith('http://') and not server.startswith('https://'):
+                self._send_json(400, {'ok': False, 'error': 'Invalid ntfy server URL'})
+                return
+
+            try:
+                data = json.dumps(payload).encode('utf-8')
+                req = urllib.request.Request(
+                    server,
+                    data=data,
+                    method='POST',
+                    headers={
+                        'Content-Type': 'application/json',
+                        'User-Agent': 'GrossHub-Server/1.0'
+                    }
+                )
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    resp_body = resp.read().decode('utf-8', errors='replace')
+                    self._send_json(200, {'ok': True, 'status': resp.status, 'response': resp_body})
+                    return
+            except urllib.error.HTTPError as e:
+                err_body = e.read().decode('utf-8', errors='replace')
+                self._send_json(e.code, {'ok': False, 'status': e.code, 'error': err_body or str(e)})
+                return
+            except Exception as e:
+                self._send_json(502, {'ok': False, 'error': str(e)})
+                return
+
+        self._send_json(404, {'ok': False, 'error': 'Not found'})
+
     def do_GET(self):
         clean_path = self.path.split('?')[0].split('#')[0]
 

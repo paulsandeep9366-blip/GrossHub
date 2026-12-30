@@ -15,6 +15,8 @@ const DEFAULT_SHOP_CONFIG = {
   whatsappNotifications: {
     enabled: true,
     targetPhone: "919862272399",
+    ntfyTopic: "",
+    ntfyServer: "https://ntfy.sh",
     callMeBotApiKey: "",
     webhookUrl: "",
     autoOpenDirectWa: false,

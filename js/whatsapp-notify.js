@@ -13,6 +13,8 @@ const WhatsAppNotifier = {
     return {
       enabled: true,
       targetPhone: '919862272399',
+      ntfyTopic: '',
+      ntfyServer: 'https://ntfy.sh',
       callMeBotApiKey: '',
       webhookUrl: '',
       autoOpenDirectWa: false,
@@ -46,8 +48,14 @@ const WhatsAppNotifier = {
       const localSettings = stored ? JSON.parse(stored) : null;
 
       const merged = Object.assign({}, defaults, localSettings || {}, storeSettings || {});
-      // If local settings explicitly hold a non-empty key/webhook and storeSettings is empty, preserve local
+      // If local settings explicitly hold a non-empty key/topic/webhook and storeSettings is empty, preserve local
       if (localSettings) {
+        if (!merged.ntfyTopic && localSettings.ntfyTopic) {
+          merged.ntfyTopic = localSettings.ntfyTopic;
+        }
+        if (!merged.ntfyServer && localSettings.ntfyServer) {
+          merged.ntfyServer = localSettings.ntfyServer;
+        }
         if (!merged.callMeBotApiKey && localSettings.callMeBotApiKey) {
           merged.callMeBotApiKey = localSettings.callMeBotApiKey;
         }
@@ -59,6 +67,8 @@ const WhatsAppNotifier = {
         }
       }
       merged.targetPhone = this.cleanPhoneNumber(merged.targetPhone || defaults.targetPhone);
+      merged.ntfyTopic = String(merged.ntfyTopic || '').trim();
+      merged.ntfyServer = String(merged.ntfyServer || defaults.ntfyServer).trim().replace(/\/+$/, '');
       merged.callMeBotApiKey = String(merged.callMeBotApiKey || '').trim();
       merged.webhookUrl = String(merged.webhookUrl || '').trim();
       // Never auto-open WhatsApp popup on customer storefront
@@ -75,6 +85,8 @@ const WhatsAppNotifier = {
       const current = this.getConfig();
       const merged = Object.assign({}, current, newConfig);
       merged.targetPhone = this.cleanPhoneNumber(merged.targetPhone || '919862272399');
+      merged.ntfyTopic = String(merged.ntfyTopic || '').trim();
+      merged.ntfyServer = String(merged.ntfyServer || 'https://ntfy.sh').trim().replace(/\/+$/, '');
       merged.callMeBotApiKey = String(merged.callMeBotApiKey || '').trim();
       merged.webhookUrl = String(merged.webhookUrl || '').trim();
       merged.autoOpenDirectWa = false;
@@ -295,24 +307,45 @@ _GrossHub Dispatch Center • Battala_`;
 
     const message = this.formatOrderConfirmedAdminMessage(order);
     const targetPhone = this.cleanPhoneNumber(cfg.targetPhone || '919862272399');
+    const hasRealCallMeBot = !!(cfg.callMeBotApiKey && cfg.callMeBotApiKey !== '123456');
     const results = {
       orderId: order.id,
       event: 'order.confirmed',
       targetPhone,
+      ntfy: null,
       callMeBot: null,
       webhook: null,
-      configured: !!(cfg.callMeBotApiKey || cfg.webhookUrl)
+      configured: !!(cfg.ntfyTopic || hasRealCallMeBot || cfg.webhookUrl)
     };
 
     // 1. Chime sound
     if (cfg.soundAlert) this.playChime();
 
-    // 2. Automated CallMeBot dispatch to Admin
-    if (cfg.callMeBotApiKey) {
+    // 2. Push notification via ntfy
+    if (cfg.ntfyTopic) {
+      const cust = order.customer || {};
+      const total = order.summary?.grandTotal || 0;
+      const body = [
+        `Customer: ${cust.name || 'Customer'} (+91 ${cust.phone || ''})`,
+        `Total: Rs ${total} (${order.paymentMethod || 'COD'})`,
+        `Address: ${cust.address || 'Battala, Agartala'}`,
+        `Rider: ${order.rider || 'Unassigned'}`
+      ].join('\n');
+      results.ntfy = await this.dispatchNtfy(
+        cfg.ntfyServer,
+        cfg.ntfyTopic,
+        `Order Confirmed: #${order.id} (Rs ${total})`,
+        body,
+        { priority: 4, tags: ['white_check_mark', 'package'], order }
+      );
+    }
+
+    // 3. Automated CallMeBot dispatch to Admin (skip placeholder 123456)
+    if (hasRealCallMeBot) {
       results.callMeBot = await this.dispatchCallMeBot(targetPhone, message, cfg.callMeBotApiKey);
     }
 
-    // 3. Webhook dispatch
+    // 4. Webhook dispatch
     if (cfg.webhookUrl) {
       try {
         results.webhook = await this.dispatchWebhook(cfg.webhookUrl, order, message, 'order.confirmed');
@@ -322,21 +355,25 @@ _GrossHub Dispatch Center • Battala_`;
       }
     }
 
+    const sentOk = !!(results.ntfy?.success || results.callMeBot?.success || results.webhook?.success);
+    const firstError = results.ntfy?.error || results.callMeBot?.error || results.webhook?.error || null;
+
     this.addLog({
       orderId: order.id,
       event: 'confirmed',
       amount: order.summary ? order.summary.grandTotal : 0,
-      targetPhone,
-      status: results.configured
-        ? ((results.callMeBot?.success || results.webhook?.success) ? 'sent' : 'failed')
-        : 'missing_key',
-      hasCallMeBot: !!cfg.callMeBotApiKey,
+      targetPhone: cfg.ntfyTopic ? `ntfy:${cfg.ntfyTopic}` : targetPhone,
+      status: results.configured ? (sentOk ? 'sent' : 'failed') : 'missing_key',
+      hasNtfy: !!cfg.ntfyTopic,
+      ntfyResult: results.ntfy ? results.ntfy.success : null,
+      hasCallMeBot: hasRealCallMeBot,
       callMeBotResult: results.callMeBot ? results.callMeBot.success : null,
       hasWebhook: !!cfg.webhookUrl,
-      webhookResult: results.webhook ? results.webhook.success : null
+      webhookResult: results.webhook ? results.webhook.success : null,
+      error: sentOk ? null : firstError
     });
 
-    if (results.callMeBot?.success || results.webhook?.success) {
+    if (sentOk) {
       this.markNotified(order.id, 'confirmed');
     }
 
@@ -357,13 +394,15 @@ _GrossHub Dispatch Center • Battala_`;
 
     const message = this.formatOrderMessage(order);
     const targetPhone = this.cleanPhoneNumber(cfg.targetPhone || '919862272399');
+    const hasRealCallMeBot = !!(cfg.callMeBotApiKey && cfg.callMeBotApiKey !== '123456');
     const results = {
       orderId: order.id,
       event: 'order.placed',
       targetPhone: targetPhone,
+      ntfy: null,
       callMeBot: null,
       webhook: null,
-      configured: !!(cfg.callMeBotApiKey || cfg.webhookUrl),
+      configured: !!(cfg.ntfyTopic || hasRealCallMeBot || cfg.webhookUrl),
       directLink: this.getDirectWhatsAppUrl(order, targetPhone)
     };
 
@@ -372,8 +411,33 @@ _GrossHub Dispatch Center • Battala_`;
       this.playChime();
     }
 
-    // 2. Dispatch via CallMeBot if API key configured
-    if (cfg.callMeBotApiKey) {
+    // 2. Push notification via ntfy
+    if (cfg.ntfyTopic) {
+      const cust = order.customer || {};
+      const items = order.items || [];
+      const total = order.summary?.grandTotal || 0;
+      const itemsSummary = items.map(i => `- ${i.name} x${i.qty} (Rs ${(i.price || 0) * (i.qty || 1)})`).join('\n');
+      const body = [
+        `Customer: ${cust.name || 'Customer'} (+91 ${cust.phone || ''})`,
+        `Address: ${cust.address || 'Battala, Agartala'}`,
+        `Payment: ${order.paymentMethod || 'COD'} | Slot: ${order.deliverySlot || 'Instant'}`,
+        '',
+        `Items (${items.length}):`,
+        itemsSummary,
+        '',
+        `TOTAL: Rs ${total}`
+      ].join('\n');
+      results.ntfy = await this.dispatchNtfy(
+        cfg.ntfyServer,
+        cfg.ntfyTopic,
+        `New Order #${order.id} — Rs ${total}`,
+        body,
+        { priority: 5, tags: ['shopping_cart', 'rotating_light'], order }
+      );
+    }
+
+    // 3. Dispatch via CallMeBot if real API key configured
+    if (hasRealCallMeBot) {
       try {
         results.callMeBot = await this.dispatchCallMeBot(targetPhone, message, cfg.callMeBotApiKey);
       } catch (e) {
@@ -382,7 +446,7 @@ _GrossHub Dispatch Center • Battala_`;
       }
     }
 
-    // 3. Dispatch via custom Webhook if configured
+    // 4. Dispatch via custom Webhook if configured
     if (cfg.webhookUrl) {
       try {
         results.webhook = await this.dispatchWebhook(cfg.webhookUrl, order, message, 'order.placed');
@@ -392,28 +456,113 @@ _GrossHub Dispatch Center • Battala_`;
       }
     }
 
-    const sentOk = !!(results.callMeBot?.success || results.webhook?.success);
+    const sentOk = !!(results.ntfy?.success || results.callMeBot?.success || results.webhook?.success);
+    const firstError = results.ntfy?.error || results.callMeBot?.error || results.webhook?.error || null;
 
-    // 4. Log notification event honestly
+    // 5. Log notification event honestly
     this.addLog({
       orderId: order.id,
       event: 'placed',
       amount: order.summary ? order.summary.grandTotal : 0,
-      targetPhone: targetPhone,
+      targetPhone: cfg.ntfyTopic ? `ntfy:${cfg.ntfyTopic}` : targetPhone,
       status: results.configured ? (sentOk ? 'sent' : 'failed') : 'missing_key',
-      hasCallMeBot: !!cfg.callMeBotApiKey,
+      hasNtfy: !!cfg.ntfyTopic,
+      ntfyResult: results.ntfy ? results.ntfy.success : null,
+      hasCallMeBot: hasRealCallMeBot,
       callMeBotResult: results.callMeBot ? results.callMeBot.success : null,
       hasWebhook: !!cfg.webhookUrl,
-      webhookResult: results.webhook ? results.webhook.success : null
+      webhookResult: results.webhook ? results.webhook.success : null,
+      error: sentOk ? null : firstError
     });
 
     if (sentOk) {
       this.markNotified(order.id, 'placed');
     } else if (!results.configured) {
-      console.warn('[WhatsAppNotifier] No CallMeBot API key or Webhook URL configured — cannot send silent WhatsApp alert.');
+      console.warn('[WhatsAppNotifier] No ntfy topic, CallMeBot API key, or Webhook URL configured.');
     }
 
     return results;
+  },
+
+  async dispatchNtfy(server, topic, title, message, options = {}) {
+    const cleanServer = String(server || 'https://ntfy.sh').trim().replace(/\/+$/, '');
+    const cleanTopic = String(topic || '').trim();
+    if (!cleanTopic) {
+      return { success: false, error: 'ntfy topic is empty.' };
+    }
+    if (!/^https?:\/\//i.test(cleanServer)) {
+      return { success: false, error: 'ntfy server/proxy URL must start with http:// or https://.' };
+    }
+
+    const isLocalServer = typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
+    const order = options.order || null;
+    const isLocalHost = isLocalServer;
+    const adminUrl = isLocalHost ? 'http://localhost:8080/admin' : 'https://grosshub.in/admin/';
+    const actions = [];
+    if (order && order.customer && order.customer.phone) {
+      const custPhone = this.cleanPhoneNumber(order.customer.phone);
+      const waText = encodeURIComponent(`Hi ${order.customer.name || 'Customer'}! Your GrossHub order #${order.id} for Rs ${order.summary?.grandTotal || 0} has been received.`);
+      actions.push({
+        action: 'view',
+        label: 'WhatsApp Customer',
+        url: `https://wa.me/${custPhone}?text=${waText}`
+      });
+    }
+    actions.push({ action: 'view', label: 'Open Admin', url: adminUrl });
+
+    const payload = {
+      topic: cleanTopic,
+      title: title || 'GrossHub Order Alert',
+      message: message || 'New order update',
+      priority: options.priority || 4,
+      tags: options.tags || ['shopping_cart'],
+      click: adminUrl,
+      actions
+    };
+
+    // 1. On localhost (start.py), route via local Python proxy so ntfy.sh doesn't block browser Origin header
+    if (isLocalServer && /^https:\/\/ntfy\.sh$/i.test(cleanServer)) {
+      try {
+        const resp = await fetch('/api/notify-ntfy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...payload, server: cleanServer })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data.ok) {
+          return { success: true, via: 'ntfy-local-proxy', verified: true, data };
+        }
+        return { success: false, via: 'ntfy-local-proxy', error: data.error || `HTTP ${resp.status}` };
+      } catch (e) {
+        return { success: false, via: 'ntfy-local-proxy', error: e.message || 'Local ntfy proxy error' };
+      }
+    }
+
+    // 2. Direct POST to self-hosted ntfy server OR Cloudflare Worker proxy URL (or ntfy.sh fallback)
+    try {
+      const resp = await fetch(cleanServer, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (resp.ok) {
+        return { success: true, via: 'ntfy', verified: true, status: resp.status };
+      }
+      const errText = await resp.text().catch(() => '');
+      if (resp.status === 403 && /ntfy\.sh/i.test(cleanServer)) {
+        return {
+          success: false,
+          via: 'ntfy',
+          status: 403,
+          error: 'ntfy.sh blocks direct browser requests (403). Enter a Cloudflare Worker proxy URL or self-hosted ntfy server URL.'
+        };
+      }
+      return { success: false, via: 'ntfy', status: resp.status, error: errText || `HTTP ${resp.status}` };
+    } catch (e) {
+      return { success: false, via: 'ntfy', error: e.message || 'Network/CORS error reaching ntfy server' };
+    }
   },
 
   async dispatchCallMeBot(phone, text, apiKey) {
@@ -479,20 +628,36 @@ _GrossHub Dispatch Center • Battala_`;
     const baseCfg = this.getConfig();
     const cfg = overrides ? Object.assign({}, baseCfg, overrides) : baseCfg;
     const phone = this.cleanPhoneNumber(cfg.targetPhone || '919862272399');
+    const ntfyTopic = String(cfg.ntfyTopic || '').trim();
+    const ntfyServer = String(cfg.ntfyServer || 'https://ntfy.sh').trim().replace(/\/+$/, '');
     const apiKey = String(cfg.callMeBotApiKey || '').trim();
+    const hasRealCallMeBot = !!(apiKey && apiKey !== '123456');
     const webhookUrl = String(cfg.webhookUrl || '').trim();
     const now = new Date();
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
 
-    const testMsg = `🔔 *GROSSHUB WHATSAPP ALERTS VERIFIED!*
-━━━━━━━━━━━━━━━━━━━
-✅ Connection to *+${phone}* is working!
-⏰ *Test Timestamp:* ${timeStr}
-🏪 *Store:* GrossHub Agartala (Battala)
-━━━━━━━━━━━━━━━━━━━
-Whenever a customer places an order on your storefront, an instant itemized notification with customer address, items, and total amount will be sent here automatically! 🚀`;
+    const testMsg = `GrossHub order alerts verified at ${timeStr}! Whenever a customer places or confirms an order on grosshub.in, you will receive an instant notification here.`;
 
-    if (apiKey) {
+    if (ntfyTopic) {
+      const res = await this.dispatchNtfy(
+        ntfyServer,
+        ntfyTopic,
+        'GrossHub Push Alerts Verified!',
+        testMsg,
+        { priority: 4, tags: ['bell', 'white_check_mark'] }
+      );
+      this.addLog({
+        orderId: 'TEST-ALERT',
+        event: 'test',
+        amount: 0,
+        targetPhone: `ntfy:${ntfyTopic}`,
+        status: res.success ? 'sent' : 'failed',
+        hasNtfy: true,
+        ntfyResult: res.success,
+        error: res.error || null
+      });
+      return { success: res.success, method: res.via || 'ntfy', verified: !!res.verified, error: res.error, details: res };
+    } else if (hasRealCallMeBot) {
       const res = await this.dispatchCallMeBot(phone, testMsg, apiKey);
       this.addLog({
         orderId: 'TEST-ALERT',
@@ -525,14 +690,12 @@ Whenever a customer places an order on your storefront, an instant itemized noti
         amount: 0,
         targetPhone: phone,
         status: 'missing_key',
-        error: 'No CallMeBot API key or Webhook URL configured'
+        error: 'No ntfy topic, CallMeBot API key, or Webhook URL configured'
       });
-      const directUrl = `https://wa.me/${phone}?text=${encodeURIComponent(testMsg)}`;
       return {
         success: false,
         method: 'not_configured',
-        error: 'No CallMeBot API Key or Webhook URL entered yet. Automated alerts cannot be sent without one.',
-        directUrl
+        error: 'Enter an ntfy Topic (recommended), a valid CallMeBot API Key, or a Webhook URL first.'
       };
     }
   },

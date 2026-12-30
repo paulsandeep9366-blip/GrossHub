@@ -1152,12 +1152,19 @@ Are you sure you want to proceed?`);
       const waToggle = document.getElementById('adminWaAlertsEnabled');
       if (waToggle) waToggle.checked = waCfg.enabled !== false;
       set('adminWaTargetPhone', waCfg.targetPhone || config.whatsappNumber || '919862272399');
+      set('adminWaNtfyTopic', waCfg.ntfyTopic || (config.whatsappNotifications?.ntfyTopic) || '');
+      set('adminWaNtfyServer', waCfg.ntfyServer || (config.whatsappNotifications?.ntfyServer) || 'https://ntfy.sh');
       set('adminWaCallMeBotKey', waCfg.callMeBotApiKey || (config.whatsappNotifications?.callMeBotApiKey) || '');
       set('adminWaWebhookUrl', waCfg.webhookUrl || (config.whatsappNotifications?.webhookUrl) || '');
 
       const badge = document.getElementById('adminWaStatusBadge');
       if (badge) {
-        if (waCfg.callMeBotApiKey && waCfg.callMeBotApiKey.trim().length > 0) {
+        const hasRealCallMeBot = !!(waCfg.callMeBotApiKey && waCfg.callMeBotApiKey.trim() && waCfg.callMeBotApiKey.trim() !== '123456');
+        if (waCfg.ntfyTopic && waCfg.ntfyTopic.trim().length > 0) {
+          badge.style.background = '#dcfce7';
+          badge.style.color = '#15803d';
+          badge.textContent = '🟢 Push Alerts Active (ntfy)';
+        } else if (hasRealCallMeBot) {
           badge.style.background = '#dcfce7';
           badge.style.color = '#15803d';
           badge.textContent = '🟢 Automated Alerts Active (CallMeBot)';
@@ -1168,7 +1175,7 @@ Are you sure you want to proceed?`);
         } else {
           badge.style.background = '#fef3c7';
           badge.style.color = '#92400e';
-          badge.textContent = '🟡 Setup Key for Auto Alerts';
+          badge.textContent = '🟡 Configure ntfy Topic or Webhook';
         }
       }
       this.renderWhatsAppLogs();
@@ -2210,12 +2217,16 @@ Are you sure you want to proceed?`);
     }
     const enabled = document.getElementById('adminWaAlertsEnabled')?.checked !== false;
     const targetPhone = document.getElementById('adminWaTargetPhone')?.value.trim() || '919862272399';
+    const ntfyTopic = document.getElementById('adminWaNtfyTopic')?.value.trim() || '';
+    const ntfyServer = document.getElementById('adminWaNtfyServer')?.value.trim() || 'https://ntfy.sh';
     const callMeBotApiKey = document.getElementById('adminWaCallMeBotKey')?.value.trim() || '';
     const webhookUrl = document.getElementById('adminWaWebhookUrl')?.value.trim() || '';
 
     const saved = WhatsAppNotifier.saveConfig({
       enabled,
       targetPhone,
+      ntfyTopic,
+      ntfyServer,
       callMeBotApiKey,
       webhookUrl
     });
@@ -2229,43 +2240,50 @@ Are you sure you want to proceed?`);
       });
     }
 
+    const hasRealCallMeBot = !!(saved.callMeBotApiKey && saved.callMeBotApiKey !== '123456');
+    const hasChannel = !!(saved.ntfyTopic || hasRealCallMeBot || saved.webhookUrl);
+
     const badge = document.getElementById('adminWaStatusBadge');
     if (badge) {
-      if (saved.callMeBotApiKey && saved.callMeBotApiKey.trim().length > 0) {
+      if (saved.ntfyTopic) {
+        badge.style.background = '#dcfce7';
+        badge.style.color = '#15803d';
+        badge.textContent = '🟢 Push Alerts Active (ntfy)';
+      } else if (hasRealCallMeBot) {
         badge.style.background = '#dcfce7';
         badge.style.color = '#15803d';
         badge.textContent = '🟢 Automated Alerts Active (CallMeBot)';
-      } else if (saved.webhookUrl && saved.webhookUrl.trim().length > 0) {
+      } else if (saved.webhookUrl) {
         badge.style.background = '#e0f2fe';
         badge.style.color = '#0369a1';
         badge.textContent = '🟢 Automated Alerts Active (Webhook)';
       } else {
         badge.style.background = '#fef3c7';
         badge.style.color = '#92400e';
-        badge.textContent = '🟡 Setup Key for Auto Alerts';
+        badge.textContent = '🟡 Configure ntfy Topic or Webhook';
       }
     }
 
     const feedback = document.getElementById('adminWaStatusFeedback');
     if (feedback) {
-      if (!saved.callMeBotApiKey && !saved.webhookUrl) {
+      if (!hasChannel) {
         feedback.style.color = '#b45309';
-        feedback.textContent = '⚠️ Saved locally, but NO CallMeBot API Key or Webhook URL is set yet.';
+        feedback.textContent = '⚠️ Saved locally, but enter an ntfy Topic (recommended), valid CallMeBot key, or Webhook URL.';
       } else if (cloudSynced) {
         feedback.style.color = '#15803d';
-        feedback.textContent = `✓ Saved & synced to grosshub.in cloud for +${saved.targetPhone}!`;
+        feedback.textContent = `✓ Saved & synced to grosshub.in cloud (${saved.ntfyTopic ? 'ntfy: ' + saved.ntfyTopic : '+' + saved.targetPhone})!`;
       } else {
         feedback.style.color = '#b91c1c';
         feedback.textContent = `⚠️ Saved in this browser only — Cloud sync failed (check Firestore Security Rules).`;
       }
     }
 
-    if (!saved.callMeBotApiKey && !saved.webhookUrl) {
-      showToast('Enter a CallMeBot API Key or Webhook URL to enable automated WhatsApp alerts.', 'warning');
+    if (!hasChannel) {
+      showToast('Enter an ntfy Topic, valid CallMeBot API Key, or Webhook URL to enable automated alerts.', 'warning');
     } else if (cloudSynced) {
-      showToast(`WhatsApp alert settings saved & synced to cloud for +${saved.targetPhone}!`, 'success');
+      showToast(`Order alert settings saved & synced to cloud!`, 'success');
     } else {
-      showToast('WhatsApp settings saved locally, but Firestore sync failed (permission-denied). Update Firebase rules!', 'warning');
+      showToast('Settings saved locally, but Firestore sync failed (permission-denied). Update Firebase rules!', 'warning');
     }
     this.renderWhatsAppLogs();
   },
@@ -2278,13 +2296,15 @@ Are you sure you want to proceed?`);
     const feedback = document.getElementById('adminWaStatusFeedback');
     const overrides = {
       targetPhone: document.getElementById('adminWaTargetPhone')?.value.trim() || '919862272399',
+      ntfyTopic: document.getElementById('adminWaNtfyTopic')?.value.trim() || '',
+      ntfyServer: document.getElementById('adminWaNtfyServer')?.value.trim() || 'https://ntfy.sh',
       callMeBotApiKey: document.getElementById('adminWaCallMeBotKey')?.value.trim() || '',
       webhookUrl: document.getElementById('adminWaWebhookUrl')?.value.trim() || ''
     };
 
     if (feedback) {
       feedback.style.color = '#0284c7';
-      feedback.textContent = '⏳ Sending test WhatsApp alert...';
+      feedback.textContent = '⏳ Sending test alert...';
     }
 
     try {
@@ -2294,19 +2314,19 @@ Are you sure you want to proceed?`);
           feedback.style.color = '#b91c1c';
           feedback.textContent = `✗ ${res.error || 'Could not send test alert.'}`;
         }
-        showToast(res.error || 'Test alert failed — check your CallMeBot API key.', 'error');
+        showToast(res.error || 'Test alert failed — check your settings.', 'error');
       } else if (res.verified) {
         if (feedback) {
           feedback.style.color = '#15803d';
-          feedback.textContent = `✓ Test alert delivered via ${res.method}! Check WhatsApp (+${overrides.targetPhone}).`;
+          feedback.textContent = `✓ Test alert delivered via ${res.method}! Check your phone.`;
         }
-        showToast('Test WhatsApp alert delivered! Check your phone.', 'success');
+        showToast('Test alert delivered! Check your phone.', 'success');
       } else {
         if (feedback) {
           feedback.style.color = '#15803d';
-          feedback.textContent = `✓ Request sent to CallMeBot for +${overrides.targetPhone}. If no message arrives in 30s, verify your API Key.`;
+          feedback.textContent = `✓ Request sent via ${res.method}. Check your phone to confirm delivery.`;
         }
-        showToast('Test request sent to CallMeBot! Check your WhatsApp.', 'info');
+        showToast('Test request sent! Check your phone.', 'info');
       }
     } catch (e) {
       if (feedback) {

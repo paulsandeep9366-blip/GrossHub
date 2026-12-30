@@ -474,22 +474,35 @@
                 </div>
               </div>
 
-              <!-- Quick Setup Guide Box -->
+              <!-- ntfy Mobile Push Alerts (Recommended — works even when CallMeBot is full) -->
               <div style="background:#ffffff; border:1px solid #86efac; border-radius:8px; padding:14px; margin-bottom:14px;">
-                <div style="font-weight:700; color:#166534; font-size:0.88rem; margin-bottom:8px; display:flex; align-items:center; gap:6px;">
-                  <span>⚡</span> <span>Get Free Automated WhatsApp Alerts in 15 Seconds (CallMeBot):</span>
+                <div style="font-weight:700; color:#166534; font-size:0.9rem; margin-bottom:6px; display:flex; align-items:center; gap:6px;">
+                  <span>🔔</span> <span>ntfy Instant Phone Push Alerts (Recommended)</span>
                 </div>
-                <ol style="margin:0 0 10px 18px; padding:0; font-size:0.82rem; color:#334155; line-height:1.6;">
-                  <li>
-                    From your WhatsApp (<strong>+91 9862272399</strong>), tap to send the authorization message:
-                    <a href="https://wa.me/34644038731?text=I%20allow%20callmebot%20to%20send%20me%20messages" target="_blank" style="display:inline-flex; align-items:center; gap:4px; background:#22c55e; color:#ffffff; padding:2px 8px; border-radius:4px; font-weight:700; text-decoration:none; margin:2px 0;">
-                      👉 Send "I allow callmebot to send me messages" (+34 644 03 87 31)
-                    </a>
-                    <span style="color:#64748b;">(If the bot rotates, check the latest number on <a href="https://www.callmebot.com/blog/free-api-whatsapp-messages/" target="_blank" style="color:#15803d; font-weight:600;">callmebot.com</a>.)</span>
-                  </li>
-                  <li>CallMeBot will instantly reply with: <em>"API Activated... Your API Key is: [API_KEY]"</em>.</li>
-                  <li>Paste that API Key into the box below and click <strong>"Save WhatsApp Settings"</strong>. That's it! Every new order will ping your WhatsApp automatically!</li>
-                </ol>
+                <p style="margin:0 0 10px; font-size:0.8rem; color:#334155; line-height:1.5;">
+                  Install the free <strong>ntfy</strong> app (Android/iOS), subscribe to a secret topic name below (e.g. <code>grosshub-9862-x7k2</code>). Every new or confirmed order includes a 1-tap <strong>WhatsApp Customer</strong> button.
+                  <br><small style="color:#b45309;">Note: On <code>localhost</code> (<code>start.py</code>) this routes via <code>/api/notify-ntfy</code> automatically. On <code>https://grosshub.in</code>, public <code>ntfy.sh</code> blocks direct browser requests (403), so paste a free Cloudflare Worker proxy URL or self-hosted ntfy server URL below.</small>
+                </p>
+                <div class="form-row-2">
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label class="form-label">ntfy Secret Topic Name</label>
+                    <input type="text" id="adminWaNtfyTopic" class="form-input" placeholder="e.g. grosshub-9862-x7k2">
+                  </div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label class="form-label">ntfy Server / Proxy URL</label>
+                    <input type="url" id="adminWaNtfyServer" class="form-input" placeholder="https://ntfy.sh or https://your-worker.workers.dev" value="https://ntfy.sh">
+                  </div>
+                </div>
+              </div>
+
+              <!-- Quick Setup Guide Box (CallMeBot fallback) -->
+              <div style="background:#ffffff; border:1px solid #cbd5e1; border-radius:8px; padding:12px 14px; margin-bottom:14px;">
+                <div style="font-weight:700; color:#475569; font-size:0.84rem; margin-bottom:6px; display:flex; align-items:center; gap:6px;">
+                  <span>⚡</span> <span>Optional Fallback: CallMeBot Free WhatsApp API</span>
+                </div>
+                <div style="font-size:0.8rem; color:#64748b; line-height:1.5;">
+                  CallMeBot's public WhatsApp bot is occasionally full. When slots are open, check the active number on <a href="https://www.callmebot.com/blog/free-api-whatsapp-messages/" target="_blank" style="color:#15803d; font-weight:600;">callmebot.com</a> and send <em>"I allow callmebot to send me messages"</em> from <strong>+91 9862272399</strong> to get your API key.
+                </div>
               </div>
 
               <div class="form-row-2">
@@ -873,11 +886,11 @@
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
-  <script src="js/data.js?v=4.8.9"></script>
-  <script src="js/store.js?v=4.8.9"></script>
-  <script src="js/firebase.js?v=4.8.9"></script>
-  <script src="js/whatsapp-notify.js?v=4.8.9"></script>
-  <script src="js/admin.js?v=4.8.9"></script>
+  <script src="js/data.js?v=4.9.0"></script>
+  <script src="js/store.js?v=4.9.0"></script>
+  <script src="js/firebase.js?v=4.9.0"></script>
+  <script src="js/whatsapp-notify.js?v=4.9.0"></script>
+  <script src="js/admin.js?v=4.9.0"></script>
   <script>
     // Utility helpers for standalone modals & toasts
     function openModal(id) {
